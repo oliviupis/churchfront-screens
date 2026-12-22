@@ -30,6 +30,10 @@ All notable changes to Churchfront Screens are recorded here. The format follows
 - Media: select several items (Select, Select all, Command A, Command-click or Shift-click) and drag them together onto a
   presentation, a slide, a folder or a collection.
 - Media: files dropped on a folder, at any depth, are copied into it. Nothing in the folder is replaced.
+- A playlist can have a background: a picture, video or color behind its slides that have none of their own, so a song
+  without a background no longer keeps the one before it. Choose it or drop it under the playlist's name, or right-click
+  it in Media. A background a song brings still wins, and what is played or cleared by hand stays for that song.
+  `create_playlist` and `update_playlist` take `background`.
 
 ### Changed
 - Imported songs keep the plan's order: one sung after the message goes under Message when the playlist has that
