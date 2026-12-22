@@ -10,6 +10,8 @@ All notable changes to Churchfront Screens are recorded here. The format follows
   itself can't start a program on the Mac), or copy the MCP setup for Claude Code or any other app. The connector they
   start is kept in ~/Library/CueScreens and updated with the app.
 - Questions, the log and the Changes list name the AI app that asked, instead of always Claude.
+- "Modify flow", a button next to a song's arrangement in the slide grid, opens the arrangement builder in one
+  click, without opening the settings row first.
 
 ### Fixed
 - Claude no longer opens the app by starting up or beginning a new chat. The connector (0.2.2) lists its tools from
