@@ -1,10 +1,12 @@
 import Foundation
 
 /// Planning Center Services: the church's plan becomes the
-/// playlist. Headers stay headers, songs match the library (or are built from
-/// Planning Center's lyrics and chord chart when the library lacks them), the
-/// plan's key becomes the song's playing key, and the arrangement's sequence
-/// becomes its arrangement.
+/// playlist. Songs match the library (or are built from Planning Center's
+/// lyrics and chord chart when the library lacks them), the plan's key becomes
+/// the song's playing key, and the arrangement's sequence becomes its
+/// arrangement. By default only the songs come over, into the Worship section
+/// of the church's template (PlaylistTemplates); the whole plan, headers and
+/// all, is a setting away.
 ///
 /// Signs in with a Personal Access Token (an application ID and secret the
 /// church makes at api.planningcenteronline.com), kept in the keychain.
@@ -67,7 +69,7 @@ enum PlanningCenter {
     }
 
     private static func rows(_ obj: [String: Any]) -> [[String: Any]] { obj["data"] as? [[String: Any]] ?? [] }
-    private static func attrs(_ r: [String: Any]) -> [String: Any] { r["attributes"] as? [String: Any] ?? [:] }
+    static func attrs(_ r: [String: Any]) -> [String: Any] { r["attributes"] as? [String: Any] ?? [:] }
     private static func relID(_ r: [String: Any], _ name: String) -> String? {
         ((r["relationships"] as? [String: Any])?[name] as? [String: Any]).flatMap { ($0["data"] as? [String: Any])?["id"] as? String }
     }
@@ -83,9 +85,10 @@ enum PlanningCenter {
         }
     }
 
-    static func plans(_ serviceType: String) async throws -> [Plan] {
+    /// The next plans, soonest first, or the ones already held, latest first.
+    static func plans(_ serviceType: String, past: Bool = false) async throws -> [Plan] {
         let iso = ISO8601DateFormatter()
-        return rows(try await get("/services/v2/service_types/\(serviceType)/plans?filter=future&order=sort_date&per_page=10")).map {
+        return rows(try await get("/services/v2/service_types/\(serviceType)/plans?filter=\(past ? "past&order=-sort_date" : "future&order=sort_date")&per_page=10")).map {
             let a = attrs($0)
             return Plan(id: $0["id"] as? String ?? "", title: a["title"] as? String ?? "",
                         dates: a["dates"] as? String ?? "", date: (a["sort_date"] as? String).flatMap { iso.date(from: $0) })
@@ -104,62 +107,114 @@ enum PlanningCenter {
 
     // MARK: Importing
 
+    /// A plan's items in service order, and the songs, arrangements and keys they point at ("Song/123").
+    static func planRows(_ type: String, _ plan: String) async throws -> (items: [[String: Any]], included: [String: [String: Any]]) {
+        let obj = try await get("/services/v2/service_types/\(type)/plans/\(plan)/items?include=song,arrangement,key&per_page=100")
+        var included: [String: [String: Any]] = [:]
+        for inc in obj["included"] as? [[String: Any]] ?? [] {
+            if let t = inc["type"] as? String, let id = inc["id"] as? String { included["\(t)/\(id)"] = attrs(inc) }
+        }
+        return (rows(obj).sorted { (attrs($0)["sequence"] as? Int ?? 0) < (attrs($1)["sequence"] as? Int ?? 0) }, included)
+    }
+
+    /// An item that isn't a song: the library's presentation of that name when there is one, else a header.
+    static func libraryItem(_ title: String) -> PlaylistItem {
+        let want = ChordCharts.loose(title)
+        if !want.isEmpty, let p = Store.shared.presentations.first(where: { ChordCharts.loose($0.name) == want }) { return PlaylistItem(kind: .presentation(p.id)) }
+        return PlaylistItem(kind: .header(title))
+    }
+
     struct Result { var playlist: String; var lines: [String] }
 
-    /// The plan (by id, or the next one) as a playlist. A playlist already
-    /// made from this plan is replaced, so pulling again after the worship
-    /// leader edits the plan keeps one copy.
-    static func importPlan(serviceType: String?, plan planID: String?) async throws -> Result {
+    /// The plan (by id, or the next one) as a playlist.
+    ///
+    /// Songs only (the default, Settings): the plan's songs go in the Worship section of the template (by id or
+    /// name, the default template when nil, none for "none"), and the rest of the service comes from the template.
+    /// Otherwise the whole plan is the playlist: headers, songs, and the other items as the library's copy or a
+    /// header.
+    ///
+    /// A playlist already made from this plan is updated in place, so pulling again after the worship leader edits
+    /// the plan keeps one copy. With songs only, just its Worship section changes: what the operator added
+    /// around it stays.
+    static func importPlan(serviceType: String?, plan planID: String?, songsOnly: Bool? = nil, template: String? = nil, items titles: [String]? = nil) async throws -> Result {
+        let songsOnly = titles != nil ? false : songsOnly ?? Store.shared.show.planningCenterSongsOnly
+        let base = songsOnly ? try PlaylistTemplates.find(template) : nil
         let type = try await PlanningCenter.serviceType(serviceType)
         let plans = try await PlanningCenter.plans(type.id)
         guard let plan = planID.flatMap({ p in plans.first { $0.id == p } }) ?? plans.first else {
             throw Problem(message: "\(type.name) has no upcoming plans.")
         }
-        let obj = try await get("/services/v2/service_types/\(type.id)/plans/\(plan.id)/items?include=song,arrangement,key&per_page=100")
-        var included: [String: [String: Any]] = [:]
-        for inc in obj["included"] as? [[String: Any]] ?? [] {
-            if let t = inc["type"] as? String, let id = inc["id"] as? String { included["\(t)/\(id)"] = attrs(inc) }
+        let (items, included) = try await planRows(type.id, plan.id)
+        if let titles {
+            let there = items.map { attrs($0)["title"] as? String ?? "" }
+            let missing = titles.filter { !picked($0, in: there) }
+            if !missing.isEmpty { throw Problem(message: "Not in this plan: \(missing.joined(separator: ", ")). Nothing was imported.") }
         }
-        let items = rows(obj).sorted { (attrs($0)["sequence"] as? Int ?? 0) < (attrs($1)["sequence"] as? Int ?? 0) }
 
         let store = Store.shared
-        var pl = Playlist(name: type.name + " · " + (plan.dates.isEmpty ? plan.title : plan.dates), date: plan.date)
+        let name = type.name + " · " + (plan.dates.isEmpty ? plan.title : plan.dates)
+        var planItems: [PlaylistItem] = []
         var lines: [String] = []
         for item in items {
             let a = attrs(item)
             let title = (a["title"] as? String ?? "").trimmingCharacters(in: .whitespaces)
             switch a["item_type"] as? String ?? "item" {
-            case "header":
-                pl.items.append(PlaylistItem(kind: .header(title)))
             case "song":
                 let song = relID(item, "song").flatMap { included["Song/\($0)"] } ?? [:]
                 let arr = relID(item, "arrangement").flatMap { included["Arrangement/\($0)"] } ?? [:]
                 let key = relID(item, "key").flatMap { included["Key/\($0)"] } ?? [:]
-                let name = (song["title"] as? String) ?? title
-                let (p, how) = songPresentation(name: name, song: song, arrangement: arr,
+                let songName = (song["title"] as? String) ?? title
+                let (p, how) = songPresentation(name: songName, song: song, arrangement: arr,
                                                 key: (key["name"] as? String) ?? (key["starting_key"] as? String) ?? (a["key_name"] as? String))
                 if let p {
                     var it = PlaylistItem(kind: .presentation(p.id))
                     it.arrangementID = p.arrangementID
-                    pl.items.append(it)
+                    planItems.append(it)
+                } else if songsOnly {
+                    // Its place in the set shows, so the gap is seen before the service.
+                    planItems.append(PlaylistItem(kind: .placeholder(songName)))
                 }
-                lines.append("\(name): \(how)")
+                lines.append("\(songName): \(how)")
+            case _ where songsOnly:
+                continue
+            case _ where titles.map { !picked(title, in: $0) } ?? false:
+                continue
+            case "header":
+                planItems.append(PlaylistItem(kind: .header(title)))
             default:
                 // Announcements, the message, the offering: the library's copy when there is one.
-                let want = ChordCharts.loose(title)
-                if let p = store.presentations.first(where: { ChordCharts.loose($0.name) == want }) {
-                    pl.items.append(PlaylistItem(kind: .presentation(p.id)))
-                } else if !title.isEmpty {
-                    pl.items.append(PlaylistItem(kind: .header(title)))
-                }
+                if !title.isEmpty { planItems.append(libraryItem(title)) }
             }
         }
-        store.editShow { s in
-            s.playlists.removeAll { $0.name == pl.name }
-            s.playlists.append(pl)
+
+        let existing = store.show.playlists.first { $0.planningCenterPlanID == plan.id }
+            ?? store.show.playlists.first { $0.name == name && !PlaylistTemplates.isTemplate($0) }
+        var pl = existing ?? Playlist(name: name)
+        pl.name = name
+        pl.date = plan.date
+        pl.planningCenterPlanID = plan.id
+        // An explicitly named template starts the service over; otherwise a service already here keeps its shape.
+        let startOver = songsOnly && template?.isEmpty == false && base != nil && existing?.planningCenterPlanID == nil
+        if !songsOnly {
+            pl.items = planItems
+            pl.songsSection = nil
+        } else if let existing, !startOver, let section = PlaylistTemplates.songsSection(of: existing) {
+            pl.items = PlaylistTemplates.fillWorship(existing.items, with: planItems, section: section)
+            pl.songsSection = section
+            lines.append("Updated the songs under \(section); the rest of the playlist is as it was.")
+        } else {
+            let section = base.flatMap(PlaylistTemplates.songsSection)
+            pl.items = PlaylistTemplates.fillWorship(base.map(PlaylistTemplates.items) ?? [], with: planItems, section: section)
+            pl.songsSection = section
+            lines.append(base.map { "Started from the template \($0.name); the songs are under \(section ?? PlaylistTemplates.worship)." }
+                         ?? "No template: the playlist holds the songs only.")
         }
-        UIState.shared.playlistID = pl.id
-        return Result(playlist: pl.name, lines: lines)
+        let made = pl
+        store.editShow { s in
+            if let i = s.playlists.firstIndex(where: { $0.id == made.id }) { s.playlists[i] = made } else { s.playlists.append(made) }
+        }
+        UIState.shared.playlistID = made.id
+        return Result(playlist: made.name, lines: lines)
     }
 
     /// The library's copy of a song, or one built from Planning Center's
@@ -222,15 +277,27 @@ enum PlanningCenterTools {
     nonisolated(unsafe) static let definitions: [[String: Any]] = [[
         "name": "planning_center", "eager_input_streaming": true,
         "description": """
-            Planning Center Services. status says whether it's connected; service_types lists them; plans lists a \
-            service type's upcoming plans; import makes the plan (the next one unless plan is given) into a playlist: \
-            headers, songs matched to the library or built from Planning Center's lyrics and chord charts, each song's \
-            key and arrangement. Importing the same plan again replaces its playlist.
+            Planning Center Services. find_template reads the church's recent and coming plans and returns the usual \
+            service it finds in them, with what the next plan holds; show it to the operator and ask what to import and \
+            whether to keep it as a template. save_template keeps it as a template playlist, once they say yes. \
+            Until there is a default template, import without songs_only, items or template imports nothing and \
+            returns the same findings to ask about first. status says whether it's connected; service_types lists them; plans lists a \
+            service type's upcoming plans; import makes the plan (the next one unless plan is given) into a playlist, \
+            songs matched to the library or built from Planning Center's lyrics and chord charts, each with its key and \
+            arrangement. By default (the operator's setting) only the songs come over, into the Worship section of the \
+            default template, and the rest of the service comes from the template; songs_only false brings the whole \
+            plan (headers and other items) instead, without a template. Importing the same plan again updates its \
+            playlist: with songs only, just the Worship section.
             """,
         "input_schema": ["type": "object", "properties": [
-            "action": ["type": "string", "enum": ["status", "service_types", "plans", "import"]],
+            "action": ["type": "string", "enum": ["status", "service_types", "plans", "find_template", "save_template", "import"]],
             "service_type": ["type": "string", "description": "Name or id; the first one if omitted"],
             "plan": ["type": "string", "description": "Plan id from plans; the next plan if omitted"],
+            "songs_only": ["type": "boolean", "description": "For import: only the songs (true) or the whole plan (false). Omit to follow the operator's setting"],
+            "items": ["type": "array", "items": ["type": "string"], "description": "Titles the operator picked. For import: bring the songs and only these other items of the plan, in the plan's order, without a template. For save_template: only these lines of the usual service (those of some weeks can be named too); omit for every usual line"],
+            "name": ["type": "string", "description": "For save_template: the template's name"],
+            "default": ["type": "boolean", "description": "For save_template: new services start from it. Omit to make it the default only when there is none"],
+            "template": ["type": "string", "description": "For import with songs only: the template playlist (id or name) the service starts from; omit for the default template, \"none\" for none"],
         ], "required": ["action"]],
     ]]
 
@@ -243,8 +310,21 @@ enum PlanningCenterTools {
             let type = try await PlanningCenter.serviceType(input["service_type"] as? String)
             let plans = try await PlanningCenter.plans(type.id)
             return Outcome(text: "\(type.name):\n" + plans.map { "\($0.dates) \($0.title.isEmpty ? "" : "· \($0.title) ")(id \($0.id))" }.joined(separator: "\n"))
+        case "find_template":
+            return Outcome(text: try await PlanningCenter.proposal(serviceType: input["service_type"] as? String, plan: input["plan"] as? String), summary: "Read the Planning Center plans")
+        case "save_template":
+            let t = try await PlanningCenter.saveTemplate(serviceType: input["service_type"] as? String, name: input["name"] as? String,
+                                                          titles: input["items"] as? [String], makeDefault: input["default"] as? Bool)
+            return Outcome(text: t, summary: "Saved a playlist template")
         case "import":
-            let r = try await PlanningCenter.importPlan(serviceType: input["service_type"] as? String, plan: input["plan"] as? String)
+            // The operator chooses first: nothing comes in until they said what, or keep a default template.
+            let chosen = input["songs_only"] is Bool || input["items"] is [String] || (input["template"] as? String)?.isEmpty == false
+            if !chosen, PlaylistTemplates.defaultTemplate == nil, Store.shared.show.planningCenterSongsOnly {
+                return Outcome(text: try await PlanningCenter.proposal(serviceType: input["service_type"] as? String, plan: input["plan"] as? String), summary: "Asking what to import")
+            }
+            let r = try await PlanningCenter.importPlan(serviceType: input["service_type"] as? String, plan: input["plan"] as? String,
+                                                        songsOnly: input["songs_only"] as? Bool, template: input["template"] as? String,
+                                                        items: input["items"] as? [String])
             return Outcome(text: "Made the playlist \(r.playlist).\n" + r.lines.joined(separator: "\n"), summary: "Planning Center: \(r.playlist)")
         default:
             return Outcome(text: PlanningCenter.signedIn ? "Planning Center is connected." : "Planning Center isn't connected. The church adds a Personal Access Token in Settings, General, Planning Center.")
