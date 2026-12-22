@@ -24,6 +24,12 @@ All notable changes to Churchfront Screens are recorded here. The format follows
   there is a default template, an import that doesn't say what to bring imports nothing and asks first. `items`
   imports the songs and only the other items the operator picked.
 - Songs go under the header the church uses for them, whatever it is called, not only "Worship".
+- Pictures dropped together become slides, one each in name order, fitted to the screen: on a slide they go after it,
+  below the slides they go at the end, on a playlist header or placeholder they become a presentation there. One
+  picture on a slide is still that slide's background.
+- Media: select several items (the check button, Command-click or Shift-click) and drag them together onto a
+  presentation, a slide, a folder or a collection.
+- Media: files dropped on a folder, at any depth, are copied into it. Nothing in the folder is replaced.
 
 ### Changed
 - Planning Center imports only the plan's songs by default, under the header the default template keeps for
@@ -38,6 +44,7 @@ All notable changes to Churchfront Screens are recorded here. The format follows
   playlist named "Template" or last week's service. Its songs go under the template's songs header.
 
 ### Fixed
+- Several files dropped on one slide no longer replace each other.
 - Claude no longer opens the app by starting up or beginning a new chat. The connector (0.2.2) lists its tools from
   the open app, the copy saved last time, or a copy packaged with it; only using a tool opens the app.
 
