@@ -31,9 +31,9 @@ All notable changes to Churchfront Screens are recorded here. The format follows
   presentation, a slide, a folder or a collection.
 - Media: files dropped on a folder, at any depth, are copied into it. Nothing in the folder is replaced.
 - A playlist can have a background: a picture or video behind every slide that has none of its own. Choose it under the
-  playlist's name, drop one there, or right-click it in Media. A song's own background still runs through the song, and
-  what is played or cleared by hand during an item stays until the next one. Claude sets it with `background` in
-  `create_playlist` and `update_playlist`.
+  playlist's name, drop one there, or right-click it in Media. A song's own background still runs through the song, a
+  slide with a picture or video placed on it has nothing behind it, and what is played or cleared by hand during an
+  item stays until the next one. Claude sets it with `background` in `create_playlist` and `update_playlist`.
 
 ### Changed
 - Imported songs keep the plan's order: one sung after the message goes under Message when the playlist has that
