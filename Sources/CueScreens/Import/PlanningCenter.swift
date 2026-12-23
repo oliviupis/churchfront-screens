@@ -251,7 +251,6 @@ enum PlanningCenter {
             pl.items = p.items
             pl.planningCenterItems = p.placed
             pl.songsSection = section
-            pl.background = pl.background ?? base?.background
             lines.append(base.map { "Started from the template \($0.name); the songs are under \(section ?? PlaylistTemplates.worship)." }
                          ?? "No template: the playlist holds the songs only.")
             lines += p.notes
