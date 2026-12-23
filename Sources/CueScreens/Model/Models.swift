@@ -605,6 +605,7 @@ struct Playlist: Codable, Hashable, Identifiable {
     var planningCenterPlanID: String? = nil  // the Planning Center plan it was imported from, (PlanningCenter.importPlan)
     var planningCenterItems: [UUID]? = nil   // what that import placed, so the next one moves it instead of adding it again
     var planningCenterState: String? = nil   // the playlist as that import left it (PlaylistTemplates.state): when it differs, it was edited
+    var background: MediaRef? = nil      // behind every slide that has none of its own (PlaylistBackground)
 }
 
 // MARK: - Layers, screens and looks

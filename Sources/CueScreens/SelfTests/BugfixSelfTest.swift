@@ -22,6 +22,7 @@ enum BugfixSelfTest {
             await cuesFollowEdits(check)
             await playlistReorder(check)
             await clearStopsRuns(check)
+            await playlistBackground(check)
             httpQuery(check)
             clearMediaKeepsAudio(check)
             lenientDecoding(check)
@@ -254,6 +255,83 @@ enum BugfixSelfTest {
     }
 
     // Bug 5: "?=" and other empty pairs in a query.
+    // A playlist's background plays behind slides with none of their own, and nothing else changes.
+    private static func playlistBackground(_ check: (String, Bool) -> Void) async {
+        let store = Store.shared, live = Live.shared
+        func color(_ hex: String) -> MediaRef { MediaRef(path: hex, kind: .color) }
+        let back = color("#112233"), own = color("#445566"), hand = color("#778899"), card = color("#AA0000"), other = color("#00AA00")
+        func song(_ name: String, _ kind: PresentationKind = .song, media: [Int: MediaRef] = [:]) -> Presentation {
+            var slides = [slide("one"), slide("two"), slide("three")]
+            for (i, m) in media { slides[i].media = m }
+            return Presentation(name: name, kind: kind, groups: [SlideGroup(name: "V", color: .white, slides: slides)])
+        }
+        let plain = song("Backdrop Plain"), loop = song("Backdrop Own", media: [0: own]), late = song("Backdrop Late", media: [1: own])
+        let news = song("Backdrop News", .announcement, media: [0: card]), outside = song("Backdrop Outside")
+        Store.withTestActing { for p in [plain, loop, late, news, outside] { store.update(p) } }
+        var pl = Playlist(name: "Backdrop Test", items: [plain, loop, late, news, plain].map { PlaylistItem(kind: .presentation($0.id)) })
+        pl.background = back
+        store.editShow { $0.playlists.append(pl) }
+        func go(_ item: Int, _ slide: Int) { live.perform(.triggerPlaylistItem(playlist: pl.id, item: item, slide: slide)) }
+        func shows(_ m: MediaRef?) -> Bool { m.map { $0.showsSame(as: live.media) } ?? (live.media == nil) }
+
+        live.perform(.clearAll)
+        go(0, 0); check("backdrop.plays", shows(back))
+        let id = live.media?.id
+        go(0, 1); check("backdrop.keepsPlaying", shows(back) && live.media?.id == id)
+        // By hand, for the rest of the item.
+        live.perform(.playMedia(hand)); go(0, 2)
+        check("backdrop.handStays", shows(hand))
+        live.perform(.clear(.media)); go(0, 1)
+        check("backdrop.clearedStays", shows(nil))
+        // A song's own background runs through the song; the next song without one gets the playlist's.
+        go(1, 0); let first = shows(own); go(1, 1)
+        check("backdrop.ownRunsOn", first && shows(own))
+        go(2, 0); check("backdrop.nextItem", shows(back))
+        go(2, 1); let mid = shows(own); go(2, 2); let after = shows(own); go(2, 0)
+        check("backdrop.beforeOwn", mid && after && shows(back))
+        // An announcement keeps its own picture; the song after it has the background again.
+        go(0, 0); go(3, 0); let news0 = shows(card); go(0, 1)
+        check("backdrop.announcement", news0 && shows(back))
+        // Changed or taken off during a song: from the next slide.
+        store.setBackground(other, ofPlaylist: pl.id); go(0, 2); let changed = shows(other)
+        store.setBackground(nil, ofPlaylist: pl.id); go(0, 1)
+        check("backdrop.changed", changed && shows(nil))
+        // A song that isn't in the playlist: as before.
+        store.setBackground(back, ofPlaylist: pl.id)
+        live.perform(.clearAll); live.perform(.triggerSlide(presentation: outside.id, index: 0))
+        check("backdrop.outsidePlaylist", shows(nil))
+        store.editShow { s in if let i = s.playlists.firstIndex(where: { $0.id == pl.id }) { s.playlists[i].background = MediaRef(path: "/nowhere/gone.mov", kind: .video) } }
+        go(1, 0); go(2, 0)
+        check("backdrop.missingFile", shows(own))
+        check("backdrop.sound", !store.setBackground(MediaRef(path: "/a.mp3", kind: .audio), ofPlaylist: pl.id))
+
+        // A disabled slide's media never plays, so it doesn't count; an action that plays or clears does.
+        var o = late.ordered(); pl.background = back
+        let atThree = pl.backdrop(behind: 2, of: o, in: late)
+        o[1].slide.enabled = false
+        check("backdrop.disabled", atThree == nil && pl.backdrop(behind: 2, of: o, in: late) == back)
+        o[0].slide.actions = [.clear(.media)]
+        check("backdrop.actions", pl.backdrop(behind: 0, of: o, in: late) == nil && pl.backdrop(behind: 0, of: news.ordered(), in: news) == nil)
+
+        // Kept in the library, and set by the assistant.
+        let kept = try? JSONDecoder().decode(Playlist.self, from: JSONEncoder().encode(pl))
+        check("backdrop.saved", kept?.background == back)
+        store.editShow { $0.media.append(other) }
+        let set = await AssistantTools.run("update_playlist", ["playlist": pl.name, "background": other.path], confirm: { _ in true })
+        let was = store.playlist(pl.id)?.background
+        let listed = (AssistantTools.showSummary()["playlists"] as? [[String: Any]])?.first { ($0["id"] as? String) == pl.id.uuidString }
+        _ = await AssistantTools.run("update_playlist", ["playlist": pl.name, "name": "Backdrop Renamed"], confirm: { _ in true })
+        let untouched = store.playlist(pl.id)?.background
+        _ = await AssistantTools.run("update_playlist", ["playlist": pl.id.uuidString, "background": ""], confirm: { _ in true })
+        check("backdrop.tool", !set.isError && other.showsSame(as: was) && listed?["background"] as? String == other.name
+              && untouched == was && store.playlist(pl.id)?.background == nil)
+        let made = await AssistantTools.run("create_playlist", ["name": "Backdrop Made", "items": [[String: Any]](), "background": other.path], confirm: { _ in true })
+        check("backdrop.tool.create", !made.isError && other.showsSame(as: store.show.playlists.first { $0.name == "Backdrop Made" }?.background))
+        live.perform(.clearAll)
+        store.editShow { s in s.playlists.removeAll { $0.name.hasPrefix("Backdrop") }; s.media.removeAll { $0.id == other.id } }
+        for p in [plain, loop, late, news, outside] { store.delete(p.id) }
+    }
+
     private static func httpQuery(_ check: (String, Bool) -> Void) {
         for (name, target) in [("5.equalsOnly", "/api/x?="), ("5.mixed", "/api/x?=&a=1&=b&c&&d=%20e"), ("5.ampOnly", "/v1/status?&")] {
             let raw = Data("GET \(target) HTTP/1.1\r\nHost: x\r\n\r\n".utf8)
@@ -764,7 +842,7 @@ enum BugfixSelfTest {
         let template = Playlist(name: "Sunday Template", date: Date(), items: [
             header("Welcome"), PlaylistItem(kind: .placeholder("Countdown")),
             header("Worship"), PlaylistItem(kind: .placeholder("Song slot")),
-            header("Message"), PlaylistItem(kind: .placeholder("Sermon"))])
+            header("Message"), PlaylistItem(kind: .placeholder("Sermon"))], background: MediaRef(path: "#112233", kind: .color))
         store.editShow { $0.playlists.append(template) }
         func kinds(_ items: [PlaylistItem]) -> [PlaylistItemKind] { items.map(\.kind) }
         let songs = [PlaylistItem(kind: .presentation(songA.id)), PlaylistItem(kind: .presentation(songB.id))]
@@ -794,6 +872,12 @@ enum BugfixSelfTest {
         check("tpl.tool.default", !viaTool.isError && made.map { kinds($0.items) } == kinds(PlaylistTemplates.fillWorship(template.items, with: [songs[0]])))
         _ = await AssistantTools.run("create_playlist", ["name": "Template Tool None", "template": "none", "items": [["presentation": songA.name]]], confirm: { _ in true })
         check("tpl.tool.none", store.show.playlists.first { $0.name == "Template Tool None" }.map { kinds($0.items) } == [.presentation(songA.id)])
+        // A template keeps its playlist's background and hands it to the services made from it.
+        let before = store.show
+        let saved = store.playlist(PlaylistTemplates.save(PlaylistTemplates.draft(Playlist(name: "Backdrop Source", items: template.items, background: template.background), makeDefault: false)))
+        check("tpl.background", saved?.isTemplate == true && saved?.background?.path == "#112233" && fresh?.background?.path == "#112233" && made?.background?.path == "#112233"
+              && store.show.playlists.first { $0.name == "Template Tool None" }.map { $0.background == nil } == true)
+        store.editShow { $0 = before }
         let missing = await AssistantTools.run("create_playlist", ["name": "Template Tool Missing", "template": "No Such Template"], confirm: { _ in true })
         check("tpl.tool.unknown", missing.isError && !store.show.playlists.contains { $0.name == "Template Tool Missing" })
         let shown = (AssistantTools.showSummary()["playlists"] as? [[String: Any]])?.first { ($0["id"] as? String) == template.id.uuidString }
@@ -818,6 +902,13 @@ enum BugfixSelfTest {
                       && two.last.map { kinds($0.items) } == items && beside.lines.contains { $0.contains("stays as it is") })
                 _ = try await PlanningCenter.importPlan(serviceType: nil, plan: nil, songsOnly: true)
                 check("tpl.pco.uneditedUpdates", store.show.playlists.filter { $0.planningCenterPlanID == "9001" }.count == 2)
+                // The template's background comes along, and one chosen since stays when the plan is imported again.
+                if let id = two.last?.id {
+                    store.setBackground(MediaRef(path: "#445566", kind: .color), ofPlaylist: id)
+                    _ = try await PlanningCenter.importPlan(serviceType: nil, plan: nil, songsOnly: true)
+                    check("tpl.pco.background", pl?.background?.path == "#112233" && two.last?.background?.path == "#112233"
+                          && store.playlist(id)?.background?.path == "#445566" && store.show.playlists.filter { $0.planningCenterPlanID == "9001" }.count == 2)
+                }
                 store.editShow { s in s.playlists.removeAll { $0.id == two.last?.id } }
                 // A changed flow is a change too, and the playlist that has it keeps it.
                 if var song = built.flatMap({ store.presentation($0.id) }), let fi = song.arrangements.firstIndex(where: { $0.id == song.arrangementID }) {
@@ -891,7 +982,8 @@ enum BugfixSelfTest {
         // Everything a playlist holds, and the template settings, come back when the library is opened again.
         let full = Playlist(name: "Choice Saved", date: Date(timeIntervalSinceReferenceDate: 800_000_000), items: [header("Welcome")],
                             directorSetlistID: UUID(), isTemplate: true, songsSection: "Welcome", planningCenterPlanID: "choice-plan",
-                            planningCenterItems: [UUID()], planningCenterState: "choice-state")
+                            planningCenterItems: [UUID()], planningCenterState: "choice-state",
+                            background: MediaRef(path: "#102030", kind: .color))
         let unset = Mirror(reflecting: full).children.filter { "\($0.value)" == "nil" }.compactMap(\.label)
         check("choice.reopen.playlist", unset.isEmpty && (try? JSONDecoder().decode(Playlist.self, from: JSONEncoder().encode(full))) == full)
         var library = store.show

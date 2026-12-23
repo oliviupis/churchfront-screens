@@ -278,6 +278,10 @@
       "description" : "Make a service order (playlist) from headers (with an optional color), placeholders, presentations and media. It starts from the default template (get_show lists templates) unless template says otherwise: the template's items come first, and items go under the header its songs go under (or at the end, under a Worship header, when it has none). With no template, items are the whole playlist.",
       "inputSchema" : {
         "properties" : {
+          "background" : {
+            "description" : "A media bin name or path that plays behind every slide with no background of its own; omit to keep the template's",
+            "type" : "string"
+          },
           "date" : {
             "description" : "YYYY-MM-DD; with a template and no date, the next service time",
             "type" : "string"
@@ -387,9 +391,13 @@
       "name" : "edit_playlist"
     },
     {
-      "description" : "Replace a playlist's name or items. Items that stay keep their place on screen; for one change during a service use edit_playlist.",
+      "description" : "Replace a playlist's name, items or background. Items that stay keep their place on screen; for one change during a service use edit_playlist.",
       "inputSchema" : {
         "properties" : {
+          "background" : {
+            "description" : "A media bin name or path that plays behind every slide with no background of its own; empty removes it",
+            "type" : "string"
+          },
           "default_template" : {
             "description" : "Make it the default template (true), or stop it being the default (false). Only when the operator asks",
             "type" : "boolean"

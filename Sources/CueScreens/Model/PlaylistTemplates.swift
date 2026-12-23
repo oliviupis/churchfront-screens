@@ -180,7 +180,10 @@ enum PlaylistTemplates {
             pl.items.append(PlaylistItem(kind: .header(worship), color: worshipColor))
             pl.songsSection = worship
         }
-        if d.isNew { pl.items = pl.items.map { var i = $0; i.id = UUID(); return i } }
+        if d.isNew {
+            pl.items = pl.items.map { var i = $0; i.id = UUID(); return i }
+            pl.background = d.source.background
+        }
         mark(&pl)
         let made = pl
         store.editShow { s in

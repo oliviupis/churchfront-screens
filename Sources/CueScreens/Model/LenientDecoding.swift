@@ -127,7 +127,7 @@ extension Playlist {
                   directorSetlistID: c.lenient(UUID.self, "directorSetlistID"), isTemplate: c.lenient(Bool.self, "isTemplate"),
                   songsSection: c.lenient(String.self, "songsSection"), planningCenterPlanID: c.lenient(String.self, "planningCenterPlanID"),
                   planningCenterItems: c.decodeLossy([UUID].self, forKey: "planningCenterItems"),
-                  planningCenterState: c.lenient(String.self, "planningCenterState"))
+                  planningCenterState: c.lenient(String.self, "planningCenterState"), background: c.lenient(MediaRef.self, "background"))
     }
 }
 

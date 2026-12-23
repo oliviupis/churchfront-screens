@@ -255,6 +255,8 @@ enum PlanningCenter {
                          ?? "No template: the playlist holds the songs only.")
             lines += p.notes
         }
+        // The plan has no background: the one the service has stays, else the template's.
+        pl.background = pl.background ?? left?.background ?? base?.background
         // One that was edited still is: the next import leaves it alone too.
         pl.planningCenterState = wasEdited ? nil : PlaylistTemplates.state(pl)
         if let left { lines.append("\(left.name) was changed since it was imported, so it stays as it is and this is a new playlist. To put the plan's songs in that one instead, import with update true.") }
